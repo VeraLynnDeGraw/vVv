@@ -35,6 +35,34 @@ collect_readings() {
     }
   done
 
+
+  for hw in /sys/class/hwmon/hwmon*(/N); do
+    local chip_name inp lbl_path lbl_text
+    chip_name="$(<"$hw/name" 2>/dev/null)"
+    for inp in "$hw"/temp*_input(N); do
+      raw_mc="$(<"$inp" 2>/dev/null)"
+      [[ "$raw_mc" =~ ^-?[0-9]+$ ]] || continue
+      lbl_path="${inp%_input}_label"
+      if [[ -r "$lbl_path" ]]; then
+        lbl_text="$(<"$lbl_path" 2>/dev/null)"
+      else
+        lbl_text="${inp:t:r}"
+      fi
+      sensor_name="${chip_name:-hwmon}:${lbl_text}"
+      awk -v s="$sensor_name" -v mc="$raw_mc" -v cur_peak="$peak_c" '
+        BEGIN {
+          c = mc / 1000.0
+          peak = (c > cur_peak + 0) ? c : cur_peak
+          printf "%.1f| %s=%.1fC", peak, s, c
+        }
+      ' | {
+        IFS='|' read -r new_peak part
+        peak_c="$new_peak"
+        line="${line}${line:+, }${part# }"
+      }
+    done
+  done
+
   if command -v nvidia-smi >/dev/null 2>&1; then
     gpu_c="$(nvidia-smi --query-gpu=temperature.gpu --format=csv,noheader,nounits 2>/dev/null | head -n 1 | tr -d '[:space:]')"
     if [[ "$gpu_c" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
