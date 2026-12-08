@@ -362,6 +362,7 @@ rig_launch_probe() {
     "$probe_script" "$subcmd"
   else
     print -u2 "Error: rig-probe not found at '$probe_bin' or '$probe_script'."
+    print "t) Launch rig-thermal-agent"
     return 1
   fi
 }
