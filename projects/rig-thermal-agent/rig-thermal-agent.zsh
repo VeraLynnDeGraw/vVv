@@ -54,6 +54,25 @@ collect_readings() {
   print -r -- "${ts}|${peak_c}|${line}"
 }
 
+trim_logs() {
+  local max_alerts="${RIG_MAX_ALERT_LINES:-500}"
+  local max_rows="${RIG_MAX_LOG_ROWS:-200}"
+  local tmp_file
+
+  if [[ -f "$ALERT_LOG" ]]; then
+    tmp_file="${ALERT_LOG}.tmp.$$"
+    tail -n "$max_alerts" "$ALERT_LOG" > "$tmp_file" && mv -f "$tmp_file" "$ALERT_LOG"
+  fi
+
+  if [[ -f "$VAULT_LOG" ]]; then
+    tmp_file="${VAULT_LOG}.tmp.$$"
+    {
+      head -n 3 "$VAULT_LOG"
+      tail -n +4 "$VAULT_LOG" | tail -n "$max_rows"
+    } > "$tmp_file" && mv -f "$tmp_file" "$VAULT_LOG"
+  fi
+}
+
 step_once() {
   local write_vault_snapshot="${1:-0}"
   local record ts peak_c details profile_now
@@ -68,10 +87,12 @@ step_once() {
       printf "# Thermal Log\n\n| Timestamp | Peak (C) | Readings |\n| :--- | :---: | :--- |\n" > "$VAULT_LOG"
     fi
     printf "| %s | %s | %s |\n" "$ts" "$peak_c" "$details" >> "$VAULT_LOG"
+    trim_logs
   fi
 
   if awk -v p="$peak_c" -v crit="$CRIT_C" 'BEGIN { exit !(p + 0 >= crit + 0) }'; then
     print -r -- "[$ts] CRITICAL peak=${peak_c}C (>= ${CRIT_C}C) | ${details}" | tee -a "$ALERT_LOG" >&2
+    trim_logs
     if [[ "$AUTO_SAVER" == "1" ]] && command -v powerprofilesctl >/dev/null 2>&1; then
       profile_now="$(powerprofilesctl get 2>/dev/null)"
       if [[ "$profile_now" != "power-saver" ]]; then
@@ -80,6 +101,7 @@ step_once() {
     fi
   elif awk -v p="$peak_c" -v warn="$WARN_C" 'BEGIN { exit !(p + 0 >= warn + 0) }'; then
     print -r -- "[$ts] WARN peak=${peak_c}C (>= ${WARN_C}C) | ${details}" | tee -a "$ALERT_LOG" >&2
+    trim_logs
     if [[ "$AUTO_SAVER" == "1" ]] && command -v powerprofilesctl >/dev/null 2>&1; then
       profile_now="$(powerprofilesctl get 2>/dev/null)"
       if [[ "$profile_now" != "power-saver" ]]; then
