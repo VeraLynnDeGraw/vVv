@@ -96,8 +96,7 @@ check_temps() {
     fi
   done
 
-  print "--- Hardware Monitors (/sys/class/hwmon) ---"
-  local hw hw_name lbl input_file lbl_text raw_val
+  print -r -- "--- Hardware Monitors (/sys/class/hwmon) ---"  local hw hw_name lbl input_file lbl_text raw_val
   for hw in /sys/class/hwmon/hwmon*(/N); do
     hw_name="$(<"$hw/name" 2>/dev/null)"
     for input_file in "$hw"/temp*_input(N); do
