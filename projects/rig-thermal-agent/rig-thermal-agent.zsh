@@ -4,6 +4,8 @@ WARN_C="${RIG_TEMP_WARN_C:-85.0}"
 CRIT_C="${RIG_TEMP_CRIT_C:-95.0}"
 INTERVAL_SEC="${RIG_TEMP_INTERVAL:-10}"
 AUTO_SAVER="${RIG_AUTO_POWER_SAVER:-1}"
+HWMON_CHIPS="${RIG_HWMON_CHIPS:-}"
+HWMON_LABELS="${RIG_HWMON_LABELS:-}"
 
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/rig-thermal-agent"
 ALERT_LOG="$STATE_DIR/alerts.log"
@@ -39,6 +41,10 @@ collect_readings() {
   for hw in /sys/class/hwmon/hwmon*(/N); do
     local chip_name inp lbl_path lbl_text
     chip_name="$(<"$hw/name" 2>/dev/null)"
+    chip_name="${chip_name:-hwmon}"
+    if [[ -n "$HWMON_CHIPS" ]] && ! [[ "$chip_name" =~ ^(${HWMON_CHIPS})$ ]]; then
+      continue
+    fi
     for inp in "$hw"/temp*_input(N); do
       raw_mc="$(<"$inp" 2>/dev/null)"
       [[ "$raw_mc" =~ ^-?[0-9]+$ ]] || continue
@@ -48,7 +54,10 @@ collect_readings() {
       else
         lbl_text="${inp:t:r}"
       fi
-      sensor_name="${chip_name:-hwmon}:${lbl_text}"
+      if [[ -n "$HWMON_LABELS" ]] && ! [[ "$lbl_text" =~ (${HWMON_LABELS}) ]]; then
+        continue
+      fi
+      sensor_name="${chip_name}:${lbl_text}"
       awk -v s="$sensor_name" -v mc="$raw_mc" -v cur_peak="$peak_c" '
         BEGIN {
           c = mc / 1000.0

@@ -362,3 +362,18 @@ rig_launch_probe() {
     return 1
   fi
 }
+
+rig_launch_thermal_agent() {
+  local subcmd="${1:-menu}"
+  local agent_bin="$HOME/.local/bin/rig-thermal-agent"
+  local agent_script="/home/vlsa10011/vVv/projects/rig-thermal-agent/rig-thermal-agent.zsh"
+
+  if [[ -x "$agent_bin" ]]; then
+    "$agent_bin" "$subcmd"
+  elif [[ -x "$agent_script" ]]; then
+    "$agent_script" "$subcmd"
+  else
+    print -u2 -r -- "Error: rig-thermal-agent not found at '$agent_bin' or '$agent_script'."
+    return 1
+  fi
+}
