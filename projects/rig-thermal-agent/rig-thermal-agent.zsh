@@ -9,6 +9,7 @@ HWMON_LABELS="${RIG_HWMON_LABELS:-}"
 
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/rig-thermal-agent"
 ALERT_LOG="$STATE_DIR/alerts.log"
+ALERT_STATE_FILE="$STATE_DIR/in_alert_state"
 VAULT_LOG="/home/vlsa10011/vVv/notes/thermal-log.md"
 
 mkdir -p "$STATE_DIR"
@@ -129,6 +130,7 @@ step_once() {
 
   if awk -v p="$peak_c" -v crit="$CRIT_C" 'BEGIN { exit !(p + 0 >= crit + 0) }'; then
     print -r -- "[$ts] CRITICAL peak=${peak_c}C (>= ${CRIT_C}C) | ${details}" | tee -a "$ALERT_LOG" >&2
+    : > "$ALERT_STATE_FILE"
     trim_logs
     if [[ "$AUTO_SAVER" == "1" ]] && command -v powerprofilesctl >/dev/null 2>&1; then
       profile_now="$(powerprofilesctl get 2>/dev/null)"
@@ -138,6 +140,7 @@ step_once() {
     fi
   elif awk -v p="$peak_c" -v warn="$WARN_C" 'BEGIN { exit !(p + 0 >= warn + 0) }'; then
     print -r -- "[$ts] WARN peak=${peak_c}C (>= ${WARN_C}C) | ${details}" | tee -a "$ALERT_LOG" >&2
+    : > "$ALERT_STATE_FILE"
     trim_logs
     if [[ "$AUTO_SAVER" == "1" ]] && command -v powerprofilesctl >/dev/null 2>&1; then
       profile_now="$(powerprofilesctl get 2>/dev/null)"
@@ -146,7 +149,13 @@ step_once() {
       fi
     fi
   else
-    print -r -- "[$ts] OK peak=${peak_c}C | ${details}"
+    if [[ -f "$ALERT_STATE_FILE" ]]; then
+      rm -f "$ALERT_STATE_FILE"
+      print -r -- "[$ts] SETTLE-DOWN WARNING: peak cooled back to ${peak_c}C (< ${WARN_C}C) after thermal spike | ${details}" | tee -a "$ALERT_LOG"
+      trim_logs
+    else
+      print -r -- "[$ts] OK peak=${peak_c}C | ${details}"
+    fi
   fi
 }
 
