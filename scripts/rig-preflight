@@ -1,0 +1,170 @@
+#!/usr/bin/env zsh
+# rig-preflight: check the machine before a coding session. GO / CAUTION / WAIT.
+set -u
+ROOT=${0:A:h:h}
+SCRIPTS=$ROOT/scripts
+PROBE=$ROOT/projects/rig-probe/rig-probe.zsh
+WARN=${RIG_WARN_C:-82}
+
+c_g=$'\e[32m'; c_y=$'\e[33m'; c_r=$'\e[31m'; c_p=$'\e[35m'; c_d=$'\e[2m'; c_0=$'\e[0m'
+
+rd()  { [[ -r $1 ]] && print -r -- "$(<$1)" || print -r -- "${2:-n/a}" }
+row() { printf "  %-14s %s\n" "$1" "$2" }
+
+cpu_temp() {
+  local z
+  for z in /sys/class/thermal/thermal_zone*(N); do
+    [[ $(<$z/type) == x86_pkg_temp ]] && { print $(( $(<$z/temp) / 1000 )); return }
+  done
+  print n/a
+}
+
+# Never wakes a sleeping dGPU just to read its temperature.
+gpu_temp() {
+  local d t
+  for d in /sys/bus/pci/devices/*(N); do
+    [[ $(<$d/vendor) == 0x10de && $(<$d/class) == 0x03* ]] || continue
+    if [[ $(cat $d/power/runtime_status 2>/dev/null) == suspended ]]; then print asleep; return; fi
+    t=$(nvidia-smi --query-gpu=temperature.gpu --format=csv,noheader,nounits 2>/dev/null | head -n1)
+    print ${t:-n/a}; return
+  done
+  print none
+}
+
+tcol() {
+  local t=$1
+  [[ $t == <-> ]] || { print -n $c_d; return }
+  if (( t >= WARN )); then print -n $c_r
+  elif (( t >= 70 )); then print -n $c_y
+  else print -n $c_g; fi
+}
+
+report() {
+  local -a bad warn
+  local cpu gpu sens fan_c fan_g prof cap nt thr load rest cores
+  local ac=n/a bat_cap=n/a bat_st=n/a p dpct avail_mb dirty ahead
+
+  cpu=$(cpu_temp); gpu=$(gpu_temp)
+  sens=$(sensors 2>/dev/null)
+  fan_c=$(print -r -- "$sens" | awk '/^cpu_fan:/{print $2; exit}')
+  fan_g=$(print -r -- "$sens" | awk '/^gpu_fan:/{print $2; exit}')
+  prof=$(powerprofilesctl get 2>/dev/null || print n/a)
+  cap=$(rd /sys/devices/system/cpu/intel_pstate/max_perf_pct)
+  nt=$(rd /sys/devices/system/cpu/intel_pstate/no_turbo)
+  thr=$(rd /sys/devices/system/cpu/cpu0/thermal_throttle/core_throttle_count)
+  read -r load rest < /proc/loadavg
+  cores=$(nproc)
+
+  for p in /sys/class/power_supply/*(N); do
+    case $(rd $p/type) in
+      Mains)   ac=$(rd $p/online) ;;
+      Battery) bat_cap=$(rd $p/capacity); bat_st=$(rd $p/status) ;;
+    esac
+  done
+  dpct=$(df --output=pcent / | tail -n1 | tr -dc 0-9)
+  avail_mb=$(awk '/MemAvailable/{printf "%d", $2/1024}' /proc/meminfo)
+
+  # ---- judgement ----
+  if [[ $cpu == <-> ]]; then
+    (( cpu >= WARN )) && bad+=("CPU is ${cpu}°C (limit ${WARN}°C): let it cool or cap performance") \
+      || { (( cpu >= 70 )) && warn+=("CPU is warm at ${cpu}°C") }
+  fi
+  [[ $gpu == <-> ]] && (( gpu >= WARN )) && bad+=("GPU is ${gpu}°C")
+  [[ ${fan_c:-} == 0 ]] && [[ $cpu == <-> ]] && (( cpu >= 70 )) && bad+=("CPU fan reads 0 RPM while hot")
+  [[ $ac == 0 ]] && warn+=("on battery: expect reduced performance")
+  [[ $bat_cap == <-> ]] && [[ $ac == 0 ]] && (( bat_cap < 25 )) && bad+=("battery ${bat_cap}% and unplugged")
+  [[ $dpct == <-> ]] && { (( dpct >= 95 )) && bad+=("root disk ${dpct}% full") || { (( dpct >= 85 )) && warn+=("root disk ${dpct}% full") } }
+  [[ $avail_mb == <-> ]] && { (( avail_mb < 800 )) && bad+=("only ${avail_mb} MB RAM available") || { (( avail_mb < 2000 )) && warn+=("low RAM: ${avail_mb} MB available") } }
+  (( load > cores )) && warn+=("load average ${load} is above ${cores} cores")
+
+  dirty=0; ahead=n/a
+  if [[ -d $ROOT/.git ]]; then
+    dirty=$(git -C $ROOT status --porcelain 2>/dev/null | wc -l)
+    ahead=$(git -C $ROOT rev-list --count '@{u}..HEAD' 2>/dev/null || print no-upstream)
+    (( dirty > 0 )) && warn+=("vVv has ${dirty} uncommitted change(s): back up before risky work")
+    [[ $ahead == no-upstream ]] && warn+=("vVv has no GitHub upstream yet")
+  fi
+
+  # ---- display ----
+  print "\n${c_p}══════════ vVv PREFLIGHT  $(date '+%a %F %H:%M') ══════════${c_0}"
+  row "CPU temp"  "$(tcol $cpu)${cpu}°C${c_0}   throttle events since boot: ${thr}"
+  if [[ $gpu == <-> ]]; then row "GPU temp" "$(tcol $gpu)${gpu}°C${c_0}"; else row "GPU" "${gpu} (dGPU idle is good for heat)"; fi
+  row "Fans"      "CPU ${fan_c:-n/a} RPM | GPU ${fan_g:-n/a} RPM"
+  row "Profile"   "${prof} | CPU cap ${cap}% | turbo $([[ $nt == 1 ]] && print off || print on)"
+  row "Power"     "AC online=${ac} | battery ${bat_cap}% (${bat_st})"
+  row "Load"      "${load} on ${cores} threads"
+  row "RAM"       "${avail_mb} MB available"
+  row "Disk /"    "${dpct}% used"
+  row "vVv git"   "dirty=${dirty} unpushed=${ahead}"
+  row "Python env" "${VIRTUAL_ENV:-none active}"
+  print "\n${c_d}Top CPU:${c_0}"; ps -eo pid,%cpu,%mem,comm --sort=-%cpu | head -n 6
+
+  print ""
+  if (( ${#bad} )); then
+    print "${c_r}VERDICT: WAIT${c_0}"; print -l -- "  ✗ "${^bad}
+    (( ${#warn} )) && print -l -- "  ! "${^warn}
+    print "${c_d}  Try: menu [4] power-saver + 80% cap, close heavy browser tabs.${c_0}"
+  elif (( ${#warn} )); then
+    print "${c_y}VERDICT: CAUTION${c_0}"; print -l -- "  ! "${^warn}
+  else
+    print "${c_g}VERDICT: GO — good to start coding${c_0}"
+  fi
+}
+
+pause() { print -n "\n${c_d}Enter to return...${c_0}"; read -r }
+run()   { "$@"; pause }
+
+power_menu() {
+  local c
+  print "\n  [1] power-saver  [2] balanced  [3] performance"
+  print "  [4] CPU cap 80%  [5] CPU cap 100% (until reboot)  [b] back"
+  print -n "  Choose: "; read -r c
+  case $c in
+    1) powerprofilesctl set power-saver ;;
+    2) powerprofilesctl set balanced ;;
+    3) powerprofilesctl set performance ;;
+    4) print 80  | sudo tee /sys/devices/system/cpu/intel_pstate/max_perf_pct >/dev/null ;;
+    5) print 100 | sudo tee /sys/devices/system/cpu/intel_pstate/max_perf_pct >/dev/null ;;
+  esac
+}
+
+backup_menu() {
+  local a
+  print -n "\nAlso archive ~/Downloads locally? [y/N]: "; read -r a
+  if [[ $a == [yY] ]]; then run $SCRIPTS/rig-backup --downloads; else run $SCRIPTS/rig-backup; fi
+}
+
+watch_mode() {
+  while true; do
+    clear; report
+    print "${c_y}[LIVE, 3s] press any key to go back${c_0}"
+    read -t 3 -k 1 -s && break
+  done
+}
+
+main_menu() {
+  local c
+  while true; do
+    clear; report
+    print "\n  ${c_g}[1]${c_0} Refresh      ${c_g}[2]${c_0} Live watch       ${c_g}[3]${c_0} Full sensor dump"
+    print "  ${c_g}[4]${c_0} Power / cap  ${c_g}[5]${c_0} Workspaces (.venv)  ${c_g}[6]${c_0} Back up to GitHub"
+    print "  ${c_g}[7]${c_0} Cleanup      ${c_g}[8]${c_0} Timer control    ${c_g}[q]${c_0} Quit"
+    print -n "Select: "; read -r c || break
+    case $c in
+      2) watch_mode ;;
+      3) run zsh $PROBE all ;;
+      4) power_menu ;;
+      5) $SCRIPTS/rig-venv menu ;;
+      6) backup_menu ;;
+      7) $SCRIPTS/rig-guard ;;
+      8) $SCRIPTS/rig-timer ;;
+      q|Q) break ;;
+    esac
+  done
+}
+
+case ${1:-menu} in
+  report) report ;;
+  menu)   main_menu ;;
+  *) print -u2 "Usage: rig-preflight [menu|report]"; exit 1 ;;
+esac

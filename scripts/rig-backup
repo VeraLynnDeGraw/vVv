@@ -1,0 +1,37 @@
+#!/usr/bin/env zsh
+# rig-backup: push code repos to GitHub. Add --downloads to also archive ~/Downloads locally.
+set -u
+REPOS=($HOME/vVv)      # add more code folders here
+MAX_MB=50
+ARCHIVE_DIR=$HOME/Backups
+
+backup_repo() {
+  local r=$1 f big=()
+  [[ -d $r/.git ]] || { print -u2 "skip (not a git repo): $r"; return }
+  cd $r || return
+  git remote get-url origin >/dev/null 2>&1 || { print -u2 "$r: no origin. Run: git remote add origin git@github.com:YOU/REPO.git"; return }
+  for f in ${(f)"$(git ls-files -mo --exclude-standard)"}; do
+    [[ -f $f ]] || continue
+    [[ ${f:t} == (.env*|*.pem|*.key|id_rsa*|id_ed25519*) ]] && { print -u2 "$r: refusing, looks like a secret: $f"; return 1 }
+    (( $(stat -c %s -- $f) > MAX_MB*1048576 )) && big+=($f)
+  done
+  if (( ${#big} )); then
+    print -u2 "$r: files over ${MAX_MB}MB (GitHub limit is 100MB). Add them to .gitignore:"
+    print -l -u2 -- $big
+    return 1
+  fi
+  git add -A
+  git diff --cached --quiet || git commit -qm "backup $(date '+%F %H:%M')"
+  git push -u origin HEAD && print "$r: pushed"
+}
+
+archive_downloads() {
+  local src=$HOME/Downloads out=$ARCHIVE_DIR/Downloads_$(date +%F).tar.gz
+  [[ -d $src ]] || return
+  mkdir -p $ARCHIVE_DIR
+  tar -czf $out -C $HOME Downloads && print "archived: $out ($(du -h $out | cut -f1))"
+  ls -1t $ARCHIVE_DIR/Downloads_*.tar.gz | tail -n +4 | xargs -r rm --   # keep newest 3
+}
+
+for r in $REPOS; do backup_repo $r; done
+[[ ${1:-} == --downloads ]] && archive_downloads

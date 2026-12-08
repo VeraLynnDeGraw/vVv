@@ -1,0 +1,80 @@
+#!/usr/bin/env zsh
+set -uo pipefail   # no -e: read -t returns nonzero by design
+
+REPO_ROOT="${0:A:h:h}"
+PROBE="$REPO_ROOT/projects/rig-probe/rig-probe.zsh"
+AGENT="$REPO_ROOT/projects/rig-thermal-agent/rig-thermal-agent.zsh"
+GUARD="$REPO_ROOT/scripts/rig-guard"
+TIMER="$REPO_ROOT/scripts/rig-timer"
+THERMAL_NOTES="$REPO_ROOT/notes/thermal-log.md"
+LOG_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/vvv-thermal.log"
+
+C_PURPLE=$'\e[35m'; C_GREEN=$'\e[32m'; C_RED=$'\e[31m'
+C_YELLOW=$'\e[33m'; C_DIM=$'\e[2m'; C_RESET=$'\e[0m'
+
+draw_board() {
+  clear
+  print -r -- "${C_PURPLE}════════════════ vVv RIG BOARD ════════════════${C_RESET}"
+  local z t name
+  for z in /sys/class/thermal/thermal_zone*; do
+    [[ -r $z/temp ]] || continue
+    t=$(<"$z/temp"); (( t < 1000 )) && continue   # skip bogus sensors
+    name=$(<"$z/type")
+    printf "  %-16s %d°C\n" "$name" $(( t / 1000 ))
+  done
+  print -r -- "  timer: $(systemctl --user is-active rig-thermal-agent.timer 2>/dev/null || echo inactive)"
+  print -r -- "${C_PURPLE}────────────────────────────────────────────────${C_RESET}"
+  print -r -- "  ${C_GREEN}[1]${C_RESET} Run rig-probe now          ${C_GREEN}[5]${C_RESET} Start background timer"
+  print -r -- "  ${C_GREEN}[2]${C_RESET} Run rig-thermal-agent now  ${C_GREEN}[6]${C_RESET} Stop background timer"
+  print -r -- "  ${C_GREEN}[3]${C_RESET} Run rig-guard check        ${C_GREEN}[7]${C_RESET} Live watch mode (2s refresh)"
+  print -r -- "  ${C_GREEN}[4]${C_RESET} Tail full live log         ${C_GREEN}[8]${C_RESET} View notes/thermal-log.md"
+  print -r -- "  ${C_RED}[q]${C_RESET} Quit"
+  print -r -- "${C_PURPLE}════════════════════════════════════════════════${C_RESET}"
+}
+
+run_step() {
+  local label="$1" target="$2"
+  print -r -- "\n${C_PURPLE}>>> Running ${label}...${C_RESET}\n"
+  if [[ -x "$target" ]]; then
+    "$target" || print -r -- "${C_RED}Exited with status $?${C_RESET}"
+  elif [[ -f "$target" ]]; then
+    zsh "$target" || print -r -- "${C_RED}Exited with status $?${C_RESET}"
+  else
+    print -r -- "${C_RED}Missing executable: ${target}${C_RESET}"
+  fi
+  print -rn -- "\n${C_DIM}Press Enter to return to board...${C_RESET}"
+  read -r
+}
+
+watch_mode() {
+  while true; do
+    draw_board
+    print -r -- "${C_YELLOW}[LIVE WATCH] Press any key to exit...${C_RESET}"
+    read -t 2 -k 1 2>/dev/null && break
+  done
+}
+
+while true; do
+  draw_board
+  print -rn -- "Select action: "
+  read -r choice
+  case "$choice" in
+    1) run_step "rig-probe" "$PROBE" ;;
+    2) run_step "rig-thermal-agent" "$AGENT" ;;
+    3) run_step "rig-guard" "$GUARD" ;;
+    4) mkdir -p "${LOG_FILE:h}" && touch "$LOG_FILE"
+       tail -n 30 -f "$LOG_FILE" || true ;;
+    5) if systemctl --user cat rig-thermal-agent.timer >/dev/null 2>&1; then
+         systemctl --user enable --now rig-thermal-agent.timer
+       else
+         print -r -- "Timer unit missing - run the setup first"
+       fi
+       sleep 0.5 ;;
+    6) systemctl --user stop rig-thermal-agent.timer 2>/dev/null || true
+       pkill -f "scripts/rig-timer" 2>/dev/null || true
+       sleep 0.5 ;;
+    7) watch_mode ;;
+    8) ${PAGER:-less} "$THERMAL_NOTES" ;;
+    q|Q) exit 0 ;;
+  esac
+done

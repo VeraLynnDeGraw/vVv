@@ -190,12 +190,6 @@ free_local_memory() {
     0)
       return 0
       ;;
-    t|T)
-      rig_launch_thermal_agent menu
-      ;;
-    m|M)
-      rig_launch_timer menu
-      ;;
     *)
       print "Invalid selection."
       ;;
@@ -335,7 +329,7 @@ while true; do
 
   case "$main_choice" in
     1) human_health ;;
-    2) backup_to_github ;;
+    2) "${0:A:h}/rig-backup" ;;
     3) backup_to_archive ;;
     4) free_local_memory ;;
     5)
@@ -354,50 +348,3 @@ while true; do
   esac
 done
 
-rig_launch_probe() {
-  local subcmd="${1:-menu}"
-  local probe_bin="$HOME/.local/bin/rig-probe"
-  local probe_script="/home/vlsa10011/vVv/projects/rig-probe/rig-probe.zsh"
-
-  if [[ -x "$probe_bin" ]]; then
-    "$probe_bin" "$subcmd"
-  elif [[ -x "$probe_script" ]]; then
-    "$probe_script" "$subcmd"
-  else
-    print -u2 "Error: rig-probe not found at '$probe_bin' or '$probe_script'."
-    print "t) Launch rig-thermal-agent"
-    print "m) Manage thermal timer"
-    return 1
-  fi
-}
-
-rig_launch_thermal_agent() {
-  local subcmd="${1:-menu}"
-  local agent_bin="$HOME/.local/bin/rig-thermal-agent"
-  local agent_script="/home/vlsa10011/vVv/projects/rig-thermal-agent/rig-thermal-agent.zsh"
-
-  if [[ -x "$agent_bin" ]]; then
-    "$agent_bin" "$subcmd"
-  elif [[ -x "$agent_script" ]]; then
-    "$agent_script" "$subcmd"
-  else
-    print -u2 -r -- "Error: rig-thermal-agent not found at '$agent_bin' or '$agent_script'."
-    return 1
-  fi
-}
-
-
-rig_launch_timer() {
-  local subcmd="${1:-menu}"
-  local timer_bin="$HOME/.local/bin/rig-timer"
-  local timer_script="/home/vlsa10011/vVv/scripts/rig-timer"
-
-  if [[ -x "$timer_bin" ]]; then
-    "$timer_bin" "$subcmd"
-  elif [[ -x "$timer_script" ]]; then
-    "$timer_script" "$subcmd"
-  else
-    print -u2 -r -- "Error: rig-timer not found at '$timer_bin' or '$timer_script'."
-    return 1
-  fi
-}

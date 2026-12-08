@@ -1,0 +1,57 @@
+#!/usr/bin/env zsh
+# rig-cool: one-shot thermal check, run by a systemd timer. Small and quiet on purpose.
+set -u
+WARN=${RIG_WARN_C:-82}     # at/above this: switch to power-saver
+CRIT=${RIG_CRIT_C:-92}     # at/above this: also log every run
+CLEAR=${RIG_CLEAR_C:-72}   # must cool below this before restoring the old profile
+STATE=${XDG_STATE_HOME:-$HOME/.local/state}/rig-cool
+LOG=$STATE/rig-cool.log
+SAVED=$STATE/prev_profile
+mkdir -p $STATE
+
+cpu_c() {
+  local z
+  for z in /sys/class/thermal/thermal_zone*(N); do
+    [[ $(<$z/type) == x86_pkg_temp ]] && { print $(( $(<$z/temp) / 1000 )); return }
+  done
+  print 0
+}
+
+# Don't wake a sleeping dGPU just to read its temperature.
+gpu_awake() {
+  local d
+  for d in /sys/bus/pci/devices/*(N); do
+    [[ $(<$d/vendor) == 0x10de && $(<$d/class) == 0x03* ]] || continue
+    [[ $(cat $d/power/runtime_status 2>/dev/null) == suspended ]] && return 1
+    return 0
+  done
+  return 1
+}
+
+cpu=$(cpu_c)
+gpu=0
+if gpu_awake && command -v nvidia-smi >/dev/null; then
+  t=$(nvidia-smi --query-gpu=temperature.gpu --format=csv,noheader,nounits 2>/dev/null | head -n1)
+  [[ $t == <-> ]] && gpu=$t
+fi
+peak=$(( cpu > gpu ? cpu : gpu ))
+now=$(date '+%F %T')
+prof=$(powerprofilesctl get 2>/dev/null)
+
+if (( peak >= WARN )); then
+  if [[ -n $prof && $prof != power-saver ]]; then
+    print -r -- $prof > $SAVED
+    powerprofilesctl set power-saver
+    print -r -- "[$now] HOT cpu=${cpu}C gpu=${gpu}C -> power-saver (was $prof)" >> $LOG
+    command -v notify-send >/dev/null && notify-send -u critical "Rig running hot" "CPU ${cpu}C / GPU ${gpu}C: switched to power-saver"
+  fi
+  (( peak >= CRIT )) && print -r -- "[$now] CRITICAL cpu=${cpu}C gpu=${gpu}C" >> $LOG
+elif (( peak <= CLEAR )) && [[ -f $SAVED ]]; then
+  back=$(<$SAVED)
+  powerprofilesctl set "$back" && rm -f $SAVED
+  print -r -- "[$now] cooled cpu=${cpu}C gpu=${gpu}C -> restored $back" >> $LOG
+fi
+
+# keep the log small
+[[ -f $LOG ]] && (( $(stat -c %s $LOG) > 200000 )) && { tail -n 500 $LOG > $LOG.tmp && mv $LOG.tmp $LOG }
+exit 0
