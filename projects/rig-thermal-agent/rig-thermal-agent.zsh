@@ -99,20 +99,93 @@ run_loop() {
   done
 }
 
-show_help() {
-  cat <<'HELP'
-Usage: rig-thermal-agent [command]
+show_menu_board() {
+  local cur_profile snap_live
+  cur_profile="$(powerprofilesctl get 2>/dev/null || print -r -- "n/a")"
+  snap_live="$(collect_readings)"
+  local snap_peak="${snap_live#*|}"
+  snap_peak="${snap_peak%%|*}"
+  local snap_details="${snap_live##*|}"
 
-Commands:
-  once      Run one thermal check now (default)
-  snap      Run one check and append a row to /home/vlsa10011/vVv/notes/thermal-log.md
-  watch     Poll temperatures every RIG_TEMP_INTERVAL seconds (default 10s) until Ctrl+C
-  alerts    Show recent alert log entries
-  help      Show this help message
-HELP
+  print ""
+  print "=================================================================="
+  print "                 RIG-THERMAL-AGENT : MENU BOARD                   "
+  print "=================================================================="
+  print -r -- "  Live Peak : ${snap_peak}C   |   Warn: ${WARN_C}C   |   Crit: ${CRIT_C}C"
+  print -r -- "  Profile   : ${cur_profile}   |   Auto-Saver: ${AUTO_SAVER}   |   Interval: ${INTERVAL_SEC}s"
+  print -r -- "  Sensors   : ${snap_details:-none}"
+  print "------------------------------------------------------------------"
+  print "  [1] Run single thermal check (once)"
+  print "  [2] Take snapshot to vVv thermal-log.md (snap)"
+  print "  [3] Start live watch loop (watch, Ctrl+C to stop)"
+  print "  [4] View recent alert log (alerts)"
+  print "  [5] View saved vVv thermal-log.md (log)"
+  print "  [6] Open Help Menu (help)"
+  print "  [7] Exit"
+  print "=================================================================="
 }
 
-case "${1:-once}" in
+show_help_menu() {
+  print ""
+  print "=================================================================="
+  print "                 RIG-THERMAL-AGENT : HELP MENU                    "
+  print "=================================================================="
+  print "  CLI COMMANDS:"
+  print "    rig-thermal-agent              Open interactive menu board"
+  print "    rig-thermal-agent menu         Open interactive menu board"
+  print "    rig-thermal-agent once         Run a single temperature check"
+  print "    rig-thermal-agent snap         Check and log row to vVv/notes/thermal-log.md"
+  print "    rig-thermal-agent watch        Poll continuously every RIG_TEMP_INTERVAL sec"
+  print "    rig-thermal-agent alerts       Print last 30 lines of alerts.log"
+  print "    rig-thermal-agent log          Print last 20 lines of vVv/notes/thermal-log.md"
+  print "    rig-thermal-agent help         Show this help menu"
+  print ""
+  print "  ENVIRONMENT VARIABLES:"
+  print "    RIG_TEMP_WARN_C        Warning threshold in C (default: 85.0)"
+  print "    RIG_TEMP_CRIT_C        Critical threshold in C (default: 95.0)"
+  print "    RIG_TEMP_INTERVAL      Watch poll delay in seconds (default: 10)"
+  print "    RIG_AUTO_POWER_SAVER   Set to 1 to switch to power-saver on threshold (default: 1)"
+  print ""
+  print "  PATHS:"
+  print "    Vault log : /home/vlsa10011/vVv/notes/thermal-log.md"
+  print "    Alert log : ${ALERT_LOG}"
+  print "=================================================================="
+}
+
+run_menu() {
+  local choice
+  while true; do
+    show_menu_board
+    vared -p "Select [1-7]: " choice
+    case "$choice" in
+      1) print ""; step_once 0 ;;
+      2) print ""; step_once 1 ;;
+      3) print ""; run_loop 0 ;;
+      4)
+        print ""
+        if [[ -f "$ALERT_LOG" ]]; then
+          tail -n 30 "$ALERT_LOG"
+        else
+          print "No alerts logged yet."
+        fi
+        ;;
+      5)
+        print ""
+        if [[ -f "$VAULT_LOG" ]]; then
+          tail -n 20 "$VAULT_LOG"
+        else
+          print "No thermal-log.md snapshot file yet."
+        fi
+        ;;
+      6) show_help_menu ;;
+      7|q|Q) break ;;
+      *) print -r -- "Invalid selection: $choice" ;;
+    esac
+  done
+}
+
+case "${1:-menu}" in
+  menu) run_menu ;;
   once) step_once 0 ;;
   snap) step_once 1 ;;
   watch) run_loop 0 ;;
@@ -123,6 +196,13 @@ case "${1:-once}" in
       print "No alerts logged yet."
     fi
     ;;
-  help|-h|--help) show_help ;;
-  *) print -u2 "Unknown command: $1"; show_help; exit 1 ;;
+  log)
+    if [[ -f "$VAULT_LOG" ]]; then
+      tail -n 20 "$VAULT_LOG"
+    else
+      print "No thermal-log.md snapshot file yet."
+    fi
+    ;;
+  help|-h|--help) show_help_menu ;;
+  *) print -u2 -r -- "Unknown command: $1"; show_help_menu; exit 1 ;;
 esac
