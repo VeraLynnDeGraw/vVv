@@ -190,6 +190,9 @@ free_local_memory() {
     0)
       return 0
       ;;
+    t|T)
+      rig_launch_thermal_agent menu
+      ;;
     *)
       print "Invalid selection."
       ;;
