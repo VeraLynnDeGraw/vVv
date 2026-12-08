@@ -1,0 +1,126 @@
+#!/usr/bin/env zsh
+
+UNIT="rig-thermal-agent.timer"
+SVC="rig-thermal-agent.service"
+
+show_settle_warning() {
+  print ""
+  print "=================================================================="
+  print "  WARNING : SETTLING DOWN BACKGROUND THERMAL GUARD"
+  print "=================================================================="
+  print "  Stopping or disabling ${UNIT} halts automatic 30s checks."
+  print "  Use this when settling down a run, finishing a heavy task,"
+  print "  or taking manual control—then keep an eye on temps or run:"
+  print "    rig-thermal-agent once   (or 'watch' during active load)"
+  print "=================================================================="
+}
+
+show_timer_menu() {
+  local active enabled next_run
+  active="$(systemctl --user is-active "$UNIT" 2>/dev/null || print -r -- "unknown")"
+  enabled="$(systemctl --user is-enabled "$UNIT" 2>/dev/null || print -r -- "unknown")"
+  next_run="$(systemctl --user list-timers --all --no-legend 2>/dev/null | awk -v u="$UNIT" '$0 ~ u {print $1, $2, $3; exit}')"
+
+  print ""
+  print "=================================================================="
+  print "                 RIG THERMAL TIMER : MENU                         "
+  print "=================================================================="
+  print -r -- "  Unit      : ${UNIT} (active=${active}, enabled=${enabled})"
+  print -r -- "  Next Run  : ${next_run:-none scheduled}"
+  print "------------------------------------------------------------------"
+  print "  [1] Status (timer + service + next trigger)"
+  print "  [2] Restart timer (apply unit/drop-in updates)"
+  print "  [3] Start timer now (keep enabled state)"
+  print "  [4] Enable & start timer (auto-run on login)"
+  print "  [5] Stop timer now (with settle-down warning)"
+  print "  [6] Disable & stop timer (with settle-down warning)"
+  print "  [7] View recent service journal logs"
+  print "  [8] Exit"
+  print "=================================================================="
+}
+
+run_timer_menu() {
+  local choice confirm
+  while true; do
+    show_timer_menu
+    vared -p "Select [1-8]: " choice
+    case "$choice" in
+      1)
+        print ""
+        systemctl --user status "$UNIT" "$SVC" --no-pager || true
+        systemctl --user list-timers --all | grep -E "rig-thermal-agent|NEXT|LEFT" || true
+        ;;
+      2)
+        print ""
+        systemctl --user daemon-reload
+        systemctl --user restart "$UNIT"
+        print "Restarted ${UNIT}."
+        ;;
+      3)
+        print ""
+        systemctl --user start "$UNIT"
+        print "Started ${UNIT}."
+        ;;
+      4)
+        print ""
+        systemctl --user enable --now "$UNIT"
+        print "Enabled and started ${UNIT}."
+        ;;
+      5)
+        show_settle_warning
+        vared -p "Stop ${UNIT} now? [y/N]: " confirm
+        if [[ "$confirm" =~ ^[yY]([eE][sS])?$ ]]; then
+          systemctl --user stop "$UNIT"
+          print "Stopped ${UNIT}. System is settling down from automatic timer checks."
+        else
+          print "Kept ${UNIT} running."
+        fi
+        ;;
+      6)
+        show_settle_warning
+        vared -p "Disable and stop ${UNIT}? [y/N]: " confirm
+        if [[ "$confirm" =~ ^[yY]([eE][sS])?$ ]]; then
+          systemctl --user disable --now "$UNIT"
+          print "Disabled and stopped ${UNIT}."
+        else
+          print "Kept ${UNIT} enabled."
+        fi
+        ;;
+      7)
+        print ""
+        journalctl --user -u "$SVC" -n 20 --no-pager || true
+        ;;
+      8|q|Q) break ;;
+      *) print -r -- "Invalid selection: $choice" ;;
+    esac
+  done
+}
+
+case "${1:-menu}" in
+  menu) run_timer_menu ;;
+  status)
+    systemctl --user status "$UNIT" "$SVC" --no-pager || true
+    ;;
+  stop)
+    show_settle_warning
+    systemctl --user stop "$UNIT"
+    ;;
+  disable)
+    show_settle_warning
+    systemctl --user disable --now "$UNIT"
+    ;;
+  start)
+    systemctl --user start "$UNIT"
+    ;;
+  enable)
+    systemctl --user enable --now "$UNIT"
+    ;;
+  restart)
+    systemctl --user daemon-reload
+    systemctl --user restart "$UNIT"
+    ;;
+  *)
+    print -u2 -r -- "Usage: rig-timer [menu|status|start|enable|stop|disable|restart]"
+    exit 1
+    ;;
+esac
