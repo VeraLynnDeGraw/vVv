@@ -6,10 +6,11 @@ Usage: rig-probe [command]
 
 Commands:
   menu      Open interactive diagnostic menu (default when no args)
-  all       Run battery, CPU, and GPU checks once
+  all       Run battery, CPU, GPU, and temperature checks once
   battery   Inspect AC0/BAT0 sysfs and upower status
   cpu       Inspect power profile, governor, EPP, boost, and core clocks
   gpu       Inspect NVIDIA GPU state and active processes
+  temps     Inspect thermal_zone and hwmon temperatures
   help      Show this help message
 HELP
 }
@@ -81,6 +82,38 @@ check_gpu() {
   fi
 }
 
+check_temps() {
+  print "=== Thermal Zones (/sys/class/thermal) ==="
+  local tz tz_name tz_type raw_mc
+  for tz in /sys/class/thermal/thermal_zone*(/N); do
+    tz_name="${tz:t}"
+    tz_type="$(<"$tz/type" 2>/dev/null)"
+    raw_mc="$(<"$tz/temp" 2>/dev/null)"
+    if [[ "$raw_mc" =~ ^-?[0-9]+$ ]]; then
+      awk -v zone="$tz_name" -v ztype="${tz_type:-unknown}" -v mc="$raw_mc" 'BEGIN { printf "- %s (%s): %.1f C\n", zone, ztype, mc/1000 }'
+    else
+      print -r -- "- ${tz_name} (${tz_type:-unknown}): n/a"
+    fi
+  done
+
+  print "--- Hardware Monitors (/sys/class/hwmon) ---"
+  local hw hw_name lbl input_file lbl_text raw_val
+  for hw in /sys/class/hwmon/hwmon*(/N); do
+    hw_name="$(<"$hw/name" 2>/dev/null)"
+    for input_file in "$hw"/temp*_input(N); do
+      raw_val="$(<"$input_file" 2>/dev/null)"
+      [[ "$raw_val" =~ ^-?[0-9]+$ ]] || continue
+      lbl="${input_file%_input}_label"
+      if [[ -r "$lbl" ]]; then
+        lbl_text="$(<"$lbl" 2>/dev/null)"
+      else
+        lbl_text="${input_file:t:r}"
+      fi
+      awk -v chip="${hw_name:-hwmon}" -v sensor="$lbl_text" -v mc="$raw_val" 'BEGIN { printf "- %s / %s: %.1f C\n", chip, sensor, mc/1000 }'
+    done
+  done
+}
+
 run_menu() {
   local choice
   while true; do
@@ -88,21 +121,23 @@ run_menu() {
     print "╔══════════════════════════════════════════════════════╗"
     print "║           RIG-PROBE: DIAGNOSTIC MENU                 ║"
     print "╚══════════════════════════════════════════════════════╝"
-    print "1) Run full check (battery + CPU + GPU)"
+    print "1) Run full check (battery + CPU + GPU + temps)"
     print "2) Check AC0 / BAT0 battery & power supply"
     print "3) Check power profile, governor, boost & CPU clocks"
     print "4) Check NVIDIA GPU state & active processes"
-    print "5) Show CLI help"
-    print "6) Exit"
-    vared -p "Choose [1-6]: " choice
+    print "5) Check thermal_zone & hwmon temperatures"
+    print "6) Show CLI help"
+    print "7) Exit"
+    vared -p "Choose [1-7]: " choice
 
     case "$choice" in
-      1) print ""; check_battery; print ""; check_cpu; print ""; check_gpu ;;
+      1) print ""; check_battery; print ""; check_cpu; print ""; check_gpu; print ""; check_temps ;;
       2) print ""; check_battery ;;
       3) print ""; check_cpu ;;
       4) print ""; check_gpu ;;
-      5) print ""; show_help ;;
-      6|q|Q) break ;;
+      5) print ""; check_temps ;;
+      6) print ""; show_help ;;
+      7|q|Q) break ;;
       *) print "Invalid choice: $choice" ;;
     esac
   done
@@ -110,10 +145,11 @@ run_menu() {
 
 case "${1:-menu}" in
   menu) run_menu ;;
-  all) check_battery; print ""; check_cpu; print ""; check_gpu ;;
+  all) check_battery; print ""; check_cpu; print ""; check_gpu; print ""; check_temps ;;
   battery) check_battery ;;
   cpu) check_cpu ;;
   gpu) check_gpu ;;
+  temps) check_temps ;;
   help|-h|--help) show_help ;;
   *) print -u2 "Unknown command: $1"; show_help; exit 1 ;;
 esac
