@@ -1,0 +1,97 @@
+#!/usr/bin/env zsh
+# rig-venv: per-project Python workspaces in ~/vVv/workspaces. Git keeps code + requirements.txt, never .venv.
+set -u
+ROOT=${0:A:h:h}
+WS=$ROOT/workspaces
+mkdir -p $WS
+
+pick() {
+  local name=${1:-} n
+  if [[ -z $name ]]; then
+    local -a names=($WS/*(/N:t))
+    (( ${#names} )) || { print -u2 "No workspaces yet. Create one: rig-venv new <name>"; return 1 }
+    print -u2 "Workspaces:"; for n in $names; do print -u2 "  $n"; done
+    print -n -u2 "Name: "; read -r name
+  fi
+  [[ -d $WS/$name ]] || { print -u2 "No such workspace: $name"; return 1 }
+  print -r -- $name
+}
+
+cmd_list() {
+  local d n v found=0
+  for d in $WS/*(/N); do
+    found=1; n=${d:t}
+    v=$([[ -x $d/.venv/bin/python ]] && $d/.venv/bin/python -V 2>&1 || print "no .venv (run rebuild)")
+    printf "  %-20s %-22s %s pkgs in requirements.txt\n" $n "$v" "$(grep -cv '^\s*$' $d/requirements.txt 2>/dev/null || print 0)"
+  done
+  (( found )) || print "  (none yet)"
+}
+
+cmd_new() {
+  local name=${1:-}
+  [[ -n $name ]] || { print -n "New workspace name: "; read -r name }
+  [[ $name =~ ^[A-Za-z0-9_-]+$ ]] || { print -u2 "Use letters, numbers, - and _ only"; return 1 }
+  local d=$WS/$name
+  [[ -e $d ]] && { print -u2 "Already exists: $d"; return 1 }
+  command -v python3 >/dev/null || { print -u2 "python3 not found"; return 1 }
+  mkdir -p $d && python3 -m venv $d/.venv || return 1
+  print -r -- "# $name" > $d/README.md
+  : > $d/requirements.txt
+  printf '.venv/\n__pycache__/\n*.pyc\n.env\n' > $d/.gitignore
+  print "Created $d  (open it with: rig-venv shell $name)"
+}
+
+cmd_shell() {
+  local name; name=$(pick "${1:-}") || return 1
+  local d=$WS/$name
+  [[ -x $d/.venv/bin/python ]] || { print -u2 "No .venv. Run: rig-venv rebuild $name"; return 1 }
+  print "Entering $name. Type 'exit' to leave."
+  ( cd $d && source .venv/bin/activate && exec zsh -i )
+}
+
+cmd_freeze() {
+  local name; name=$(pick "${1:-}") || return 1
+  $WS/$name/.venv/bin/pip freeze > $WS/$name/requirements.txt \
+    && print "Wrote $WS/$name/requirements.txt"
+}
+
+cmd_add() {
+  local name=${1:-}; (( $# )) && shift
+  name=$(pick "$name") || return 1
+  local -a pkgs=("$@")
+  if (( ! ${#pkgs} )); then print -n "Packages (space separated): "; read -r -A pkgs; fi
+  (( ${#pkgs} )) || return 0
+  $WS/$name/.venv/bin/pip install "${pkgs[@]}" && cmd_freeze $name
+}
+
+cmd_rebuild() {
+  local name; name=$(pick "${1:-}") || return 1
+  local d=$WS/$name
+  python3 -m venv --clear $d/.venv || return 1
+  [[ -s $d/requirements.txt ]] && $d/.venv/bin/pip install -r $d/requirements.txt
+  print "Rebuilt $d/.venv"
+}
+
+cmd_menu() {
+  local c
+  while true; do
+    print "\n══ WORKSPACES ($WS) ══"; cmd_list
+    print "\n  [1] New  [2] Open shell  [3] Add packages  [4] Freeze  [5] Rebuild from requirements  [q] Back"
+    print -n "Select: "; read -r c || break
+    case $c in
+      1) cmd_new ;;
+      2) cmd_shell ;;
+      3) cmd_add ;;
+      4) cmd_freeze ;;
+      5) cmd_rebuild ;;
+      q|Q) break ;;
+    esac
+  done
+}
+
+case ${1:-menu} in
+  menu) cmd_menu ;;
+  list) cmd_list ;;
+  new|shell|freeze|add|rebuild) c=$1; shift; cmd_$c "$@" ;;
+  *) print -u2 "Usage: rig-venv [menu|list|new <n>|shell <n>|add <n> pkgs...|freeze <n>|rebuild <n>]"; exit 1 ;;
+esac
