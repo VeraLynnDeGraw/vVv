@@ -324,6 +324,7 @@ while true; do
   print "6) Check uncommitted or unpushed Git repos"
   print "7) Show folder sizes for coding projects"
   print "8) Exit"
+  print "h) Help"
   print -n "Choose [1-8]: "
   read -r main_choice
 
@@ -344,6 +345,7 @@ while true; do
     6) check_git_repos ;;
     7) show_project_sizes ;;
     8) break ;;
+    h|H) "${0:A:h}/rig-help" ;;
     *) print "Enter a number from 1 to 8." ;;
   esac
 done

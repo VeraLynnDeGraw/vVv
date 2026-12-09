@@ -19,16 +19,22 @@ cpu_temp() {
   print n/a
 }
 
+gpu_dev() {
+  local d
+  for d in /sys/bus/pci/devices/*(N); do
+    [[ $(<$d/vendor) == 0x10de && $(<$d/class) == 0x03* ]] && { print -r -- $d; return 0 }
+  done
+  return 1
+}
+
 # Never wakes a sleeping dGPU just to read its temperature.
 gpu_temp() {
   local d t
-  for d in /sys/bus/pci/devices/*(N); do
-    [[ $(<$d/vendor) == 0x10de && $(<$d/class) == 0x03* ]] || continue
-    if [[ $(cat $d/power/runtime_status 2>/dev/null) == suspended ]]; then print asleep; return; fi
-    t=$(nvidia-smi --query-gpu=temperature.gpu --format=csv,noheader,nounits 2>/dev/null | head -n1)
-    print ${t:-n/a}; return
-  done
-  print none
+  d=$(gpu_dev) || { print none; return }
+  if [[ $(cat $d/power/runtime_status 2>/dev/null) == suspended ]]; then print asleep; return; fi
+  t=$(nvidia-smi --query-gpu=temperature.gpu --format=csv,noheader,nounits 2>/dev/null | head -n1)
+  t=${t%%.*}; t=${t// /}
+  [[ $t == <-> ]] && print $t || print n/a
 }
 
 tcol() {
@@ -41,8 +47,8 @@ tcol() {
 
 report() {
   local -a bad warn
-  local cpu gpu sens fan_c fan_g prof cap nt thr load rest cores
-  local ac=n/a bat_cap=n/a bat_st=n/a p dpct avail_mb dirty ahead
+  local cpu gpu sens fan_c fan_g prof cap nt thr load rest cores p en ef
+  local ac=n/a bat_cap=n/a bat_st=n/a lim=n/a dpct avail_mb dirty ahead
 
   cpu=$(cpu_temp); gpu=$(gpu_temp)
   sens=$(sensors 2>/dev/null)
@@ -56,9 +62,16 @@ report() {
   cores=$(nproc)
 
   for p in /sys/class/power_supply/*(N); do
+    [[ $(rd $p/scope) == Device ]] && continue
     case $(rd $p/type) in
-      Mains)   ac=$(rd $p/online) ;;
-      Battery) bat_cap=$(rd $p/capacity); bat_st=$(rd $p/status) ;;
+      Mains)
+        if [[ $(rd $p/online) == 1 ]]; then ac=1; elif [[ $ac == n/a ]]; then ac=0; fi ;;
+      Battery)
+        bat_st=$(rd $p/status); bat_cap=$(rd $p/capacity); lim=$(rd $p/charge_control_end_threshold)
+        if [[ $bat_cap != <-> ]]; then
+          en=$(rd $p/energy_now 0); ef=$(rd $p/energy_full 0)
+          [[ $en == <-> && $ef == <-> ]] && (( ef > 0 )) && bat_cap=$(( en * 100 / ef ))
+        fi ;;
     esac
   done
   dpct=$(df --output=pcent / | tail -n1 | tr -dc 0-9)
@@ -66,16 +79,24 @@ report() {
 
   # ---- judgement ----
   if [[ $cpu == <-> ]]; then
-    (( cpu >= WARN )) && bad+=("CPU is ${cpu}°C (limit ${WARN}°C): let it cool or cap performance") \
-      || { (( cpu >= 70 )) && warn+=("CPU is warm at ${cpu}°C") }
+    if (( cpu >= WARN )); then bad+=("CPU is ${cpu}°C (limit ${WARN}°C): let it cool or cap performance")
+    elif (( cpu >= 70 )); then warn+=("CPU is warm at ${cpu}°C"); fi
   fi
-  [[ $gpu == <-> ]] && (( gpu >= WARN )) && bad+=("GPU is ${gpu}°C")
-  [[ ${fan_c:-} == 0 ]] && [[ $cpu == <-> ]] && (( cpu >= 70 )) && bad+=("CPU fan reads 0 RPM while hot")
-  [[ $ac == 0 ]] && warn+=("on battery: expect reduced performance")
-  [[ $bat_cap == <-> ]] && [[ $ac == 0 ]] && (( bat_cap < 25 )) && bad+=("battery ${bat_cap}% and unplugged")
-  [[ $dpct == <-> ]] && { (( dpct >= 95 )) && bad+=("root disk ${dpct}% full") || { (( dpct >= 85 )) && warn+=("root disk ${dpct}% full") } }
-  [[ $avail_mb == <-> ]] && { (( avail_mb < 800 )) && bad+=("only ${avail_mb} MB RAM available") || { (( avail_mb < 2000 )) && warn+=("low RAM: ${avail_mb} MB available") } }
-  (( load > cores )) && warn+=("load average ${load} is above ${cores} cores")
+  if [[ $gpu == <-> ]] && (( gpu >= WARN )); then bad+=("GPU is ${gpu}°C"); fi
+  if [[ ${fan_c:-} == 0 && $cpu == <-> ]] && (( cpu >= 70 )); then bad+=("CPU fan reads 0 RPM while hot"); fi
+  if [[ $ac == 0 ]]; then
+    warn+=("on battery: expect reduced performance")
+    if [[ $bat_cap == <-> ]] && (( bat_cap < 25 )); then bad+=("battery ${bat_cap}% and unplugged"); fi
+  fi
+  if [[ $dpct == <-> ]]; then
+    if (( dpct >= 95 )); then bad+=("root disk ${dpct}% full")
+    elif (( dpct >= 85 )); then warn+=("root disk ${dpct}% full"); fi
+  fi
+  if [[ $avail_mb == <-> ]]; then
+    if (( avail_mb < 800 )); then bad+=("only ${avail_mb} MB RAM available")
+    elif (( avail_mb < 2000 )); then warn+=("low RAM: ${avail_mb} MB available"); fi
+  fi
+  if (( load > cores )); then warn+=("load average ${load} is above ${cores} threads"); fi
 
   dirty=0; ahead=n/a
   if [[ -d $ROOT/.git ]]; then
@@ -88,10 +109,15 @@ report() {
   # ---- display ----
   print "\n${c_p}══════════ vVv PREFLIGHT  $(date '+%a %F %H:%M') ══════════${c_0}"
   row "CPU temp"  "$(tcol $cpu)${cpu}°C${c_0}   throttle events since boot: ${thr}"
-  if [[ $gpu == <-> ]]; then row "GPU temp" "$(tcol $gpu)${gpu}°C${c_0}"; else row "GPU" "${gpu} (dGPU idle is good for heat)"; fi
+  case $gpu in
+    asleep) row "GPU" "asleep (good: adds no heat)" ;;
+    none)   row "GPU" "no NVIDIA GPU found" ;;
+    n/a)    row "GPU" "unreadable" ;;
+    *)      row "GPU temp" "$(tcol $gpu)${gpu}°C${c_0}   awake: press [g] in the menu to see why" ;;
+  esac
   row "Fans"      "CPU ${fan_c:-n/a} RPM | GPU ${fan_g:-n/a} RPM"
   row "Profile"   "${prof} | CPU cap ${cap}% | turbo $([[ $nt == 1 ]] && print off || print on)"
-  row "Power"     "AC online=${ac} | battery ${bat_cap}% (${bat_st})"
+  row "Power"     "AC online=${ac} | battery ${bat_cap}% (${bat_st}) | charge limit ${lim}%"
   row "Load"      "${load} on ${cores} threads"
   row "RAM"       "${avail_mb} MB available"
   row "Disk /"    "${dpct}% used"
@@ -107,12 +133,21 @@ report() {
   elif (( ${#warn} )); then
     print "${c_y}VERDICT: CAUTION${c_0}"; print -l -- "  ! "${^warn}
   else
-    print "${c_g}VERDICT: GO — good to start coding${c_0}"
+    print "${c_g}VERDICT: GO: good to start coding${c_0}"
   fi
 }
 
 pause() { print -n "\n${c_d}Enter to return...${c_0}"; read -r }
 run()   { "$@"; pause }
+
+gpu_holders() {
+  local d st
+  d=$(gpu_dev) || { print "No NVIDIA GPU found."; return }
+  st=$(cat $d/power/runtime_status 2>/dev/null)
+  print "GPU power state: ${st:-unknown}  (suspended = asleep = cool)"
+  [[ $st == suspended ]] && { print "Asleep: nothing is using it."; return }
+  command -v nvidia-smi >/dev/null && nvidia-smi | sed -n '/Processes:/,$p'
+}
 
 power_menu() {
   local c
@@ -146,9 +181,10 @@ main_menu() {
   local c
   while true; do
     clear; report
-    print "\n  ${c_g}[1]${c_0} Refresh      ${c_g}[2]${c_0} Live watch       ${c_g}[3]${c_0} Full sensor dump"
-    print "  ${c_g}[4]${c_0} Power / cap  ${c_g}[5]${c_0} Workspaces (.venv)  ${c_g}[6]${c_0} Back up to GitHub"
-    print "  ${c_g}[7]${c_0} Cleanup      ${c_g}[8]${c_0} Timer control    ${c_g}[q]${c_0} Quit"
+    print "\n  ${c_g}[1]${c_0} Refresh        ${c_g}[2]${c_0} Live watch          ${c_g}[3]${c_0} Full sensor dump"
+    print "  ${c_g}[4]${c_0} Power / cap    ${c_g}[5]${c_0} Workspaces (.venv)  ${c_g}[6]${c_0} Back up to GitHub"
+    print "  ${c_g}[7]${c_0} Cleanup        ${c_g}[8]${c_0} Timer control       ${c_g}[g]${c_0} GPU: what is awake"
+    print "  ${c_g}[s]${c_0} Start session  ${c_g}[h]${c_0} Help                ${c_g}[q]${c_0} Quit"
     print -n "Select: "; read -r c || break
     case $c in
       2) watch_mode ;;
@@ -158,6 +194,9 @@ main_menu() {
       6) backup_menu ;;
       7) $SCRIPTS/rig-guard ;;
       8) $SCRIPTS/rig-timer ;;
+      g|G) gpu_holders; pause ;;
+      s|S) $SCRIPTS/rig-session ;;
+      h|H) $SCRIPTS/rig-help ;;
       q|Q) break ;;
     esac
   done
@@ -166,5 +205,6 @@ main_menu() {
 case ${1:-menu} in
   report) report ;;
   menu)   main_menu ;;
-  *) print -u2 "Usage: rig-preflight [menu|report]"; exit 1 ;;
+  help|-h|--help) $SCRIPTS/rig-help ;;
+  *) print -u2 "Usage: rig-preflight [menu|report|help]"; exit 1 ;;
 esac

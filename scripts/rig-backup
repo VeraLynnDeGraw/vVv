@@ -12,7 +12,7 @@ backup_repo() {
   git remote get-url origin >/dev/null 2>&1 || { print -u2 "$r: no origin. Run: git remote add origin git@github.com:YOU/REPO.git"; return }
   for f in ${(f)"$(git ls-files -mo --exclude-standard)"}; do
     [[ -f $f ]] || continue
-    [[ ${f:t} == (.env*|*.pem|*.key|id_rsa*|id_ed25519*) ]] && { print -u2 "$r: refusing, looks like a secret: $f"; return 1 }
+    [[ ${f:t} == (.env|.env.local|.env.production|.env.development|*.pem|*.key|id_rsa*|id_ed25519*) ]] && { print -u2 "$r: refusing, looks like a secret: $f"; return 1 }
     (( $(stat -c %s -- $f) > MAX_MB*1048576 )) && big+=($f)
   done
   if (( ${#big} )); then

@@ -5,6 +5,8 @@ ROOT=${0:A:h:h}
 WS=$ROOT/workspaces
 mkdir -p $WS
 
+npkgs() { local n; n=$(grep -cv '^[[:space:]]*$' $1 2>/dev/null); print ${n:-0} }
+
 pick() {
   local name=${1:-} n
   if [[ -z $name ]]; then
@@ -13,6 +15,7 @@ pick() {
     print -u2 "Workspaces:"; for n in $names; do print -u2 "  $n"; done
     print -n -u2 "Name: "; read -r name
   fi
+  [[ $name =~ ^[A-Za-z0-9_-]+$ ]] || { print -u2 "Invalid name"; return 1 }
   [[ -d $WS/$name ]] || { print -u2 "No such workspace: $name"; return 1 }
   print -r -- $name
 }
@@ -22,7 +25,7 @@ cmd_list() {
   for d in $WS/*(/N); do
     found=1; n=${d:t}
     v=$([[ -x $d/.venv/bin/python ]] && $d/.venv/bin/python -V 2>&1 || print "no .venv (run rebuild)")
-    printf "  %-20s %-22s %s pkgs in requirements.txt\n" $n "$v" "$(grep -cv '^\s*$' $d/requirements.txt 2>/dev/null || print 0)"
+    printf "  %-20s %-22s %s pkgs\n" $n "$v" "$(npkgs $d/requirements.txt)"
   done
   (( found )) || print "  (none yet)"
 }
@@ -34,11 +37,23 @@ cmd_new() {
   local d=$WS/$name
   [[ -e $d ]] && { print -u2 "Already exists: $d"; return 1 }
   command -v python3 >/dev/null || { print -u2 "python3 not found"; return 1 }
-  mkdir -p $d && python3 -m venv $d/.venv || return 1
+  mkdir -p $d/tests && python3 -m venv $d/.venv || return 1
   print -r -- "# $name" > $d/README.md
+  cat > $d/main.py <<'PY'
+def main():
+    print("hello from vVv")
+
+
+if __name__ == "__main__":
+    main()
+PY
+  printf 'def test_placeholder():\n    assert True\n' > $d/tests/test_main.py
+  printf '# Copy to .env and fill in. .env is never pushed to GitHub.\nAPI_KEY=\n' > $d/.env.example
   : > $d/requirements.txt
-  printf '.venv/\n__pycache__/\n*.pyc\n.env\n' > $d/.gitignore
-  print "Created $d  (open it with: rig-venv shell $name)"
+  printf '.venv/\n__pycache__/\n*.pyc\n.env\n.pytest_cache/\n' > $d/.gitignore
+  print "Created $d"
+  print "  open it:  rig-venv shell $name"
+  print "  run it:   rig-venv run $name python main.py"
 }
 
 cmd_shell() {
@@ -47,6 +62,13 @@ cmd_shell() {
   [[ -x $d/.venv/bin/python ]] || { print -u2 "No .venv. Run: rig-venv rebuild $name"; return 1 }
   print "Entering $name. Type 'exit' to leave."
   ( cd $d && source .venv/bin/activate && exec zsh -i )
+}
+
+cmd_run() {
+  local name; name=$(pick "${1:-}") || return 1
+  (( $# )) && shift
+  (( $# )) || { print -u2 "Usage: rig-venv run <name> <command...>"; return 1 }
+  ( cd $WS/$name && source .venv/bin/activate && "$@" )
 }
 
 cmd_freeze() {
@@ -61,22 +83,40 @@ cmd_add() {
   local -a pkgs=("$@")
   if (( ! ${#pkgs} )); then print -n "Packages (space separated): "; read -r -A pkgs; fi
   (( ${#pkgs} )) || return 0
-  $WS/$name/.venv/bin/pip install "${pkgs[@]}" && cmd_freeze $name
+  $WS/$name/.venv/bin/pip install --disable-pip-version-check "${pkgs[@]}" && cmd_freeze $name
 }
 
 cmd_rebuild() {
   local name; name=$(pick "${1:-}") || return 1
   local d=$WS/$name
   python3 -m venv --clear $d/.venv || return 1
-  [[ -s $d/requirements.txt ]] && $d/.venv/bin/pip install -r $d/requirements.txt
+  [[ -s $d/requirements.txt ]] && $d/.venv/bin/pip install --disable-pip-version-check -r $d/requirements.txt
   print "Rebuilt $d/.venv"
+}
+
+cmd_info() {
+  local name; name=$(pick "${1:-}") || return 1
+  local d=$WS/$name
+  print "Path:      $d"
+  print "Python:    $([[ -x $d/.venv/bin/python ]] && $d/.venv/bin/python -V 2>&1 || print 'no .venv')"
+  print "Packages:  $(npkgs $d/requirements.txt)"
+  print "Git:       $(git -C $ROOT status --porcelain -- workspaces/$name 2>/dev/null | wc -l) uncommitted file(s)"
+  print "\nFiles:"; ls -A $d | grep -v '^.venv$' | sed 's/^/  /'
+}
+
+cmd_remove() {
+  local name confirm; name=$(pick "${1:-}") || return 1
+  print -n "Delete workspace '$name' (code and env)? Type its name to confirm: "; read -r confirm
+  [[ $confirm == $name ]] || { print "Cancelled."; return 1 }
+  rm -rf -- "$WS/$name" && print "Removed $name. (If it was pushed before, it is still in GitHub history.)"
 }
 
 cmd_menu() {
   local c
   while true; do
     print "\n══ WORKSPACES ($WS) ══"; cmd_list
-    print "\n  [1] New  [2] Open shell  [3] Add packages  [4] Freeze  [5] Rebuild from requirements  [q] Back"
+    print "\n  [1] New    [2] Open shell  [3] Add packages  [4] Freeze"
+    print "  [5] Rebuild  [6] Run a command  [7] Info  [8] Remove   [h] Help  [q] Back"
     print -n "Select: "; read -r c || break
     case $c in
       1) cmd_new ;;
@@ -84,6 +124,10 @@ cmd_menu() {
       3) cmd_add ;;
       4) cmd_freeze ;;
       5) cmd_rebuild ;;
+      6) local n a; n=$(pick) && { print -n "Command: "; read -r a; cmd_run $n ${(Q)${(z)a}} } ;;
+      7) cmd_info ;;
+      8) cmd_remove ;;
+      h|H) $ROOT/scripts/rig-help workspaces ;;
       q|Q) break ;;
     esac
   done
@@ -92,6 +136,7 @@ cmd_menu() {
 case ${1:-menu} in
   menu) cmd_menu ;;
   list) cmd_list ;;
-  new|shell|freeze|add|rebuild) c=$1; shift; cmd_$c "$@" ;;
-  *) print -u2 "Usage: rig-venv [menu|list|new <n>|shell <n>|add <n> pkgs...|freeze <n>|rebuild <n>]"; exit 1 ;;
+  new|shell|run|freeze|add|rebuild|info|remove) c=$1; shift; cmd_$c "$@" ;;
+  help|-h|--help) $ROOT/scripts/rig-help workspaces ;;
+  *) print -u2 "Usage: rig-venv [menu|list|new <n>|shell <n>|run <n> cmd...|add <n> pkgs...|freeze <n>|rebuild <n>|info <n>|remove <n>|help]"; exit 1 ;;
 esac

@@ -1,0 +1,28 @@
+#!/usr/bin/env zsh
+# rig-session: a full coding session. Health check -> pull -> project shell -> backup.
+set -u
+ROOT=${0:A:h:h}
+S=$ROOT/scripts
+name=${1:-}
+dim=$'\e[2m'; rst=$'\e[0m'
+
+out=$($S/rig-preflight report)
+print -r -- "$out"
+if [[ $out == *"VERDICT: WAIT"* ]]; then
+  print -n "\nThe rig says WAIT. Continue anyway? [y/N]: "; read -r a
+  [[ $a == [yY] ]] || exit 0
+fi
+
+if [[ -z $name ]]; then
+  print "\nWorkspaces:"; $S/rig-venv list
+  print -n "\nOpen which workspace? (Enter to skip): "; read -r name
+fi
+[[ -n $name ]] || exit 0
+
+print -n "\nPull latest from GitHub first? [Y/n]: "; read -r a
+[[ $a == [nN] ]] || git -C $ROOT pull --ff-only || print "${dim}(pull skipped; check 'git status')${rst}"
+
+$S/rig-venv shell $name
+
+print -n "\nSession over. Back up to GitHub now? [Y/n]: "; read -r a
+[[ $a == [nN] ]] || $S/rig-backup

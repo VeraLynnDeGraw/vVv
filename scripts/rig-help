@@ -1,0 +1,160 @@
+#!/usr/bin/env zsh
+# rig-help: plain-language guide to the vVv tools.  rig-help = menu,  rig-help <topic> = print it.
+set -u
+bold=$'\e[1m'; cyan=$'\e[36m'; dim=$'\e[2m'; rst=$'\e[0m'
+title() { print "\n${cyan}${bold}$1${rst}" }
+
+t_start() {
+  title "QUICKSTART"
+  cat <<'T'
+  rig                 main menu (same as rig-preflight)
+  rig-session NAME    health check -> pull -> project shell -> backup when you exit
+  rig-venv new NAME   new Python project with its own .venv
+  rig-backup          push your code to GitHub (blocks secrets and huge files)
+  rig-help            this guide
+
+  Daily loop:
+    1. rig-session myproject
+    2. code
+    3. type exit, then say yes to the backup
+T
+}
+
+t_verdict() {
+  title "READING THE PREFLIGHT"
+  cat <<'T'
+  GO       nothing to worry about, start coding.
+  CAUTION  fine to work, but read the "!" lines (warm CPU, unsaved work, low RAM).
+  WAIT     fix the "✗" lines first (CPU/GPU at 82°C+, disk nearly full, battery low).
+
+  CPU temp   package temperature. Under 70 cool, 70-81 warm, 82+ WAIT.
+  throttle   times core 0 slowed itself down to cool off, since boot. Note the
+             number; if it has grown next time you check, you were too hot.
+  GPU        "asleep" is ideal. A temperature means the NVIDIA GPU is awake and
+             adding heat. Press [g] in the menu to see what is keeping it awake.
+  Fans       RPM. 0 while hot means a fan problem.
+  Profile    power-saver / balanced / performance. CPU cap = max CPU speed in %.
+  Power      AC plugged in, battery %, and the battery's charge limit.
+  Load       how busy the machine is. Above your thread count = overloaded.
+  vVv git    dirty = uncommitted changes, unpushed = commits not on GitHub.
+T
+}
+
+t_cooling() {
+  title "COOLING"
+  cat <<'T'
+  Already set up for you
+  - CPU speed cap of 80% (and an 80% battery charge limit, if your laptop
+    supports it). Stored in /etc/tmpfiles.d/rig-cool.conf, applied every boot.
+  - rig-cool runs every 30 s (systemd timer rig-thermal-agent.timer). At 82°C+ it
+    switches to power-saver and sends a notification. Once you are under 72°C it
+    restores the profile it changed.
+
+  Change things
+  - rig-preflight -> [4] Power / cap. Profile changes last until you change them
+    again; the CPU cap you set there resets at reboot.
+  - Gaming: [4] -> 3 (performance), then 5 (100% cap). Afterwards: 2 and 4.
+  - Permanent cap: sudo nano /etc/tmpfiles.d/rig-cool.conf, then reboot.
+  - Alert thresholds: edit the Environment= line in
+      ~/.config/systemd/user/rig-thermal-agent.service
+    then: systemctl --user daemon-reload && systemctl --user restart rig-thermal-agent.timer
+
+  If it still runs hot
+  - Close heavy Firefox tabs (type about:processes in the address bar).
+  - Keep vents clear; raise the back of the laptop or use a cooling pad.
+  - Dust in the vents or dried thermal paste is the usual cause of 90°C+ at
+    light load. Software can only reduce the symptom.
+  - Log of what rig-cool did: tail -n 20 ~/.local/state/rig-cool/rig-cool.log
+T
+}
+
+t_workspaces() {
+  title "WORKSPACES (.venv)"
+  cat <<'T'
+  Each project lives in ~/vVv/workspaces/NAME with its own .venv.
+  Git saves your code and requirements.txt, never .venv (it is huge and breaks
+  if copied).
+
+  rig-venv new NAME           create a project (main.py, tests/, .env.example)
+  rig-venv shell NAME         shell with the venv active (type exit to leave)
+  rig-venv run NAME cmd...    run one command inside the venv
+                              e.g. rig-venv run NAME python main.py
+  rig-venv add NAME pkg...    install packages and update requirements.txt
+  rig-venv freeze NAME        refresh requirements.txt
+  rig-venv rebuild NAME       recreate .venv from requirements.txt (new machine
+                              or broken environment)
+  rig-venv info NAME          details for one project
+  rig-venv remove NAME        delete a project (asks first)
+  rig-venv list               all projects
+
+  Secrets: keep keys in .env (never pushed). Put the variable names in
+  .env.example so you remember what is needed.
+T
+}
+
+t_backup() {
+  title "BACKUPS"
+  cat <<'T'
+  rig-backup                 commit and push your code repos to GitHub
+  rig-backup --downloads     also zip ~/Downloads into ~/Backups (newest 3 kept)
+
+  It refuses secrets (.env, .pem, keys) and any file over 50 MB, because GitHub
+  rejects files over 100 MB.
+  Downloads is NOT sent to GitHub. Copy ~/Backups to an external drive or cloud.
+  Check which repos need a push: rig-guard -> 6
+  Habit: back up at the end of every session (rig-session offers it for you).
+T
+}
+
+t_files() {
+  title "WHERE THINGS LIVE"
+  cat <<'T'
+  ~/vVv/scripts/            rig-preflight, rig-session, rig-venv, rig-backup,
+                            rig-cool, rig-guard, rig-timer, rig-help
+  ~/vVv/workspaces/         your Python projects
+  ~/vVv/projects/           rig-probe and rig-thermal-agent
+  ~/.local/bin/             links so the commands work from anywhere
+  ~/.config/systemd/user/   rig-thermal-agent.service and .timer
+  ~/.local/state/rig-cool/  cooling log
+  ~/Backups/                Downloads archives
+T
+}
+
+t_fix() {
+  title "TROUBLESHOOTING"
+  cat <<'T'
+  permission denied       chmod +x ~/vVv/scripts/*
+  command not found       ln -sf ~/vVv/scripts/NAME ~/.local/bin/NAME ; rehash
+  paste shows >.... lines you pasted into an unfinished block. Press Ctrl+C and
+                          paste again from the very first line.
+  timer not running       systemctl --user status rig-thermal-agent.timer
+  push rejected           git -C ~/vVv pull --rebase, then rig-backup
+  prompt not in vVv       cd ~/vVv before pasting any "cat <<EOF > scripts/..."
+T
+}
+
+topics=(start verdict cooling workspaces backup files fix)
+
+menu() {
+  local c
+  while true; do
+    print "\n${cyan}${bold}═══ vVv HELP ═══${rst}"
+    print "  [1] Quickstart        [2] Reading the preflight  [3] Cooling"
+    print "  [4] Workspaces        [5] Backups                [6] Files & paths"
+    print "  [7] Troubleshooting   [a] Everything             [q] Back"
+    print -n "Select: "; read -r c || break
+    case $c in
+      1) t_start ;;  2) t_verdict ;;  3) t_cooling ;;  4) t_workspaces ;;
+      5) t_backup ;; 6) t_files ;;    7) t_fix ;;
+      a|A) { for t in $topics; do t_$t; done } | less -R ;;
+      q|Q) break ;;
+    esac
+  done
+}
+
+case ${1:-menu} in
+  menu) menu ;;
+  start|verdict|cooling|workspaces|backup|files|fix) t_$1 ;;
+  all) { for t in $topics; do t_$t; done } | less -R ;;
+  *) print -u2 "Topics: $topics all"; exit 1 ;;
+esac
