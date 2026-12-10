@@ -1,7 +1,7 @@
 #!/usr/bin/env zsh
 # rig-backup: push code repos to GitHub. Add --downloads to also archive ~/Downloads locally.
 set -u
-REPOS=($HOME/vVv)      # add more code folders here
+REPOS=($HOME/vVv $HOME/rig-sensors)      # add more code folders here
 MAX_MB=50
 ARCHIVE_DIR=$HOME/Backups
 

@@ -6,7 +6,7 @@ S=$ROOT/scripts
 name=${1:-}
 dim=$'\e[2m'; rst=$'\e[0m'
 
-out=$($S/rig-preflight report)
+out=$(rig-preflight report)
 print -r -- "$out"
 if [[ $out == *"VERDICT: WAIT"* ]]; then
   print -n "\nThe rig says WAIT. Continue anyway? [y/N]: "; read -r a
