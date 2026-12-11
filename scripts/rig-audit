@@ -1,0 +1,195 @@
+#!/usr/bin/env zsh
+# rig-audit: READ-ONLY audit of the vVv setup and your terminal. It changes nothing.
+#   rig-audit [all|system|terminal]
+zmodload zsh/datetime 2>/dev/null
+set -u
+ROOT=${0:A:h:h}
+c_g=$'\e[32m'; c_y=$'\e[33m'; c_r=$'\e[31m'; c_d=$'\e[2m'; c_b=$'\e[1m'; c_z=$'\e[0m'
+typeset -i npass=0 nwarn=0 nfail=0
+
+pass()    { (( npass++ )); print "  ${c_g}PASS${c_z}  $1"; return 0 }
+warn()    { (( nwarn++ )); print "  ${c_y}WARN${c_z}  $1"; [[ -n ${2:-} ]] && print "        ${c_d}fix: $2${c_z}"; return 0 }
+fail()    { (( nfail++ )); print "  ${c_r}FAIL${c_z}  $1"; [[ -n ${2:-} ]] && print "        ${c_d}fix: $2${c_z}"; return 0 }
+section() { print "\n${c_b}$1${c_z}" }
+has()     { command -v $1 >/dev/null 2>&1 }
+
+audit_system() {
+  local s f n d url up dirty ahead out host tracked cap found=0 bad=0
+
+  section "vVv scripts"
+  for s in rig-preflight rig-session rig-venv rig-backup rig-cool rig-guard rig-timer rig-help rig-audit; do
+    f=$ROOT/scripts/$s
+    if [[ ! -f $f ]]; then fail "$s is missing" "paste its block from the chat again"; bad=1
+    elif [[ ! -x $f ]]; then fail "$s is not executable" "chmod +x $f"; bad=1
+    elif ! zsh -n $f 2>/dev/null; then fail "$s has a syntax error" "zsh -n $f"; bad=1
+    elif [[ ! -e $HOME/.local/bin/$s ]]; then warn "$s is not linked into ~/.local/bin" "ln -sf $f ~/.local/bin/$s"; bad=1
+    fi
+  done
+  (( bad )) || pass "all 9 scripts are present, executable, valid and linked"
+  [[ -f $ROOT/projects/rig-probe/rig-probe.zsh ]] || warn "rig-probe is missing (the sensor dump menu option uses it)"
+
+  section "Cooling"
+  if has systemctl; then
+    if systemctl --user is-active --quiet rig-thermal-agent.timer 2>/dev/null; then pass "cooling timer is running"
+    else fail "cooling timer is not running" "systemctl --user enable --now rig-thermal-agent.timer"; fi
+    if systemctl --user cat rig-thermal-agent.service 2>/dev/null | grep -q 'rig-cool'; then pass "the timer runs rig-cool"
+    else warn "the service does not run rig-cool" "set ExecStart=%h/vVv/scripts/rig-cool in ~/.config/systemd/user/rig-thermal-agent.service"; fi
+  else
+    warn "systemctl not found, cannot check the cooling timer"
+  fi
+  cap=$(cat /sys/devices/system/cpu/intel_pstate/max_perf_pct 2>/dev/null)
+  if [[ $cap != <-> ]]; then warn "cannot read the CPU cap"
+  elif (( cap >= 100 )); then warn "CPU cap is 100% (fine for gaming, hotter for coding)" "rig, then [4], then 4"
+  else pass "CPU cap is ${cap}%"; fi
+  if [[ -f /etc/tmpfiles.d/rig-cool.conf ]]; then pass "CPU cap is re-applied at every boot"
+  else warn "CPU cap is lost at reboot" "printf 'w /sys/devices/system/cpu/intel_pstate/max_perf_pct - - - - 80\n' | sudo tee /etc/tmpfiles.d/rig-cool.conf"; fi
+
+  section "Backup (git + GitHub)"
+  if ! git -C $ROOT rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    fail "$ROOT is not a git repo" "cd $ROOT && git init"
+  else
+    url=$(git -C $ROOT remote get-url origin 2>/dev/null)
+    if [[ -n $url ]]; then pass "GitHub remote: $url"
+    else fail "no GitHub remote" "git -C $ROOT remote add origin git@github.com:YOU/vVv.git"; fi
+    up=$(git -C $ROOT rev-parse --abbrev-ref '@{u}' 2>/dev/null)
+    if [[ -n $up ]]; then pass "branch tracks $up"; else warn "branch has no upstream" "git -C $ROOT push -u origin HEAD"; fi
+    dirty=$(git -C $ROOT status --porcelain | wc -l)
+    if (( dirty )); then warn "$dirty uncommitted change(s)" "rig-backup"; else pass "nothing uncommitted"; fi
+    if [[ -n $up ]]; then
+      ahead=$(git -C $ROOT rev-list --count '@{u}..HEAD' 2>/dev/null)
+      if (( ${ahead:-0} )); then warn "$ahead commit(s) not pushed" "rig-backup"; else pass "everything is pushed"; fi
+    fi
+    if [[ $url == *:* && $url != *://* ]] && has ssh && has timeout; then
+      host=${url%%:*}
+      out=$(timeout 12 ssh -o BatchMode=yes -o ConnectTimeout=8 -T $host 2>&1)
+      if [[ $out == *"successfully authenticated"* ]]; then pass "GitHub SSH login works"
+      else warn "GitHub SSH login could not be confirmed (offline, or key not loaded)" "ssh -T $host"; fi
+    fi
+    tracked=$(git -C $ROOT ls-files)
+    if print -r -- $tracked | grep -qE '(^|/)\.venv/'; then
+      fail ".venv folders are tracked by git" "git -C $ROOT rm -r -q --cached workspaces/NAME/.venv, then rig-backup"
+    fi
+    out=$(print -r -- $tracked | grep -E '(^|/)(\.env|id_rsa|id_ed25519)$|\.(pem|key)$' | grep -v '\.env\.example$' | head -3)
+    if [[ -n $out ]]; then
+      fail "secret-looking files are tracked: ${(j:, :)${(f)out}}" "git rm --cached FILE, then rotate that key (old commits keep a copy)"
+    else pass "no secret-looking files tracked"; fi
+    out=$(git -C $ROOT ls-files -z | xargs -0 -r du -k 2>/dev/null | awk '$1>51200{print $2}' | head -3)
+    if [[ -n $out ]]; then warn "files over 50 MB tracked (GitHub rejects 100 MB): ${(j:, :)${(f)out}}" "add them to .gitignore"; fi
+    if [[ -f $ROOT/.gitignore ]] && grep -qx '\.venv/' $ROOT/.gitignore && grep -qx '\.env' $ROOT/.gitignore; then
+      pass ".gitignore covers .venv/ and .env"
+    else warn ".gitignore is missing .venv/ or .env" "printf '.venv/\n.env\n' >> $ROOT/.gitignore"; fi
+    out=$(git -C $ROOT log -1 --format=%cr 2>/dev/null); [[ -n $out ]] && print "  ${c_d}last commit: $out${c_z}"
+  fi
+
+  section "Workspaces"
+  for d in $ROOT/workspaces/*(/N); do
+    found=1; n=${d:t}
+    if [[ ! -x $d/.venv/bin/python ]]; then warn "$n: no working .venv" "rig-venv rebuild $n"; continue; fi
+    if [[ ! -f $d/requirements.txt ]]; then warn "$n: no requirements.txt" "rig-venv freeze $n"; continue; fi
+    if [[ -n $($d/.venv/bin/pip freeze 2>/dev/null | diff - $d/requirements.txt) ]]; then
+      warn "$n: installed packages differ from requirements.txt" "rig-venv freeze $n"
+    else pass "$n: environment matches requirements.txt"; fi
+    if [[ ! -f $d/.gitignore ]] || ! grep -q '^\.venv/' $d/.gitignore; then warn "$n: .venv is not in its .gitignore"; fi
+  done
+  (( found )) || print "  ${c_d}no workspaces yet (rig-venv new NAME)${c_z}"
+}
+
+audit_terminal() {
+  local -i ms=0 pbad=0
+  local p f n out first mode hf tool t0
+  local -a parts dups gone ww seen found_tools
+  local -A pk=(git git ssh openssh python3 python sensors lm_sensors powerprofilesctl power-profiles-daemon notify-send libnotify nvidia-smi nvidia-utils)
+
+  section "Shell & startup"
+  print "  ${c_d}zsh ${ZSH_VERSION}, login shell ${SHELL:-unknown}, TERM=${TERM:-unset}${c_z}"
+  if [[ -f $HOME/.zshrc ]]; then
+    if zsh -n $HOME/.zshrc 2>/dev/null; then pass "~/.zshrc has no syntax errors"
+    else fail "~/.zshrc has a syntax error" "zsh -n ~/.zshrc"; fi
+    if has timeout; then
+      t0=$EPOCHREALTIME
+      out=$(timeout 10 zsh -i -c exit </dev/null 2>&1 >/dev/null)
+      (( ms = (EPOCHREALTIME - t0) * 1000 ))
+      if (( ms > 700 )); then warn "a new terminal takes ${ms} ms to start" "look for nvm, conda, pyenv or many plugins in ~/.zshrc"
+      else pass "a new terminal starts in ${ms} ms"; fi
+      if [[ -n $out ]]; then first=${out%%$'\n'*}; warn "startup prints errors: ${first[1,80]}" "run: zsh -i -c exit"
+      else pass "no errors at startup"; fi
+    fi
+  else
+    print "  ${c_d}no ~/.zshrc found${c_z}"
+  fi
+  case ${LC_ALL:-${LC_CTYPE:-${LANG:-}}} in
+    *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) pass "UTF-8 locale (box characters display correctly)" ;;
+    *) warn "locale is not UTF-8" "add export LANG=en_US.UTF-8 to ~/.zshrc" ;;
+  esac
+
+  section "PATH"
+  parts=("${(@s.:.)PATH}")
+  for p in "${parts[@]}"; do
+    if [[ -z $p || $p == . ]]; then fail "PATH has an empty or '.' entry (runs programs from the current folder)" "remove it in ~/.zshrc"; pbad=1; continue; fi
+    [[ -d $p ]] || { gone+=($p); continue }
+    if (( ${seen[(Ie)$p]} )); then dups+=($p); else seen+=($p); fi
+    [[ $(stat -L -c %a $p 2>/dev/null) == *[2367] ]] && ww+=($p)
+  done
+  if (( ${#dups} )); then warn "duplicate PATH entries: ${(j:, :)dups}" "add 'typeset -U path' to ~/.zshrc"; pbad=1; fi
+  if (( ${#gone} )); then warn "PATH folders that do not exist: ${(j:, :)gone}" "remove them in ~/.zshrc"; pbad=1; fi
+  if (( ${#ww} )); then fail "world-writable PATH folders: ${(j:, :)ww}" "chmod o-w FOLDER"; pbad=1; fi
+  (( pbad )) || pass "PATH has no duplicates, dead or unsafe folders"
+  if [[ ":$PATH:" == *":$HOME/.local/bin:"* ]]; then pass "~/.local/bin is on PATH"
+  else fail "~/.local/bin is not on PATH (the rig commands will not be found)" "add to ~/.zshrc: export PATH=\"\$HOME/.local/bin:\$PATH\""; fi
+
+  section "Tools"
+  for tool in git ssh python3 sensors powerprofilesctl notify-send nvidia-smi; do
+    if has $tool; then found_tools+=($tool); else warn "$tool is not installed" "sudo pacman -S ${pk[$tool]}"; fi
+  done
+  (( ${#found_tools} )) && pass "found: ${(j: :)found_tools}"
+  if has python3; then
+    if python3 -c 'import venv, ensurepip' 2>/dev/null; then pass "python venv support works"
+    else warn "python venv module is missing" "sudo pacman -S python"; fi
+  fi
+
+  section "Security basics"
+  if (( EUID == 0 )); then warn "you are running as root" "use your normal user and sudo only when needed"
+  else pass "not running as root"; fi
+  if [[ -d $HOME/.ssh ]]; then
+    mode=$(stat -L -c %a $HOME/.ssh)
+    if [[ $mode == 700 ]]; then pass "~/.ssh is private (700)"; else warn "~/.ssh permissions are $mode" "chmod 700 ~/.ssh"; fi
+    for f in $HOME/.ssh/id_*(N); do
+      [[ $f == *.pub ]] && continue
+      mode=$(stat -L -c %a $f)
+      if [[ $mode != (600|400) ]]; then warn "private key ${f:t} permissions are $mode" "chmod 600 $f"; fi
+      if has ssh-keygen && ssh-keygen -y -P '' -f $f >/dev/null 2>&1; then
+        warn "private key ${f:t} has no passphrase (anyone who copies it can push as you)" "ssh-keygen -p -f $f"
+      fi
+    done
+  fi
+  for f in $HOME/.zshrc $HOME/.zshenv $HOME/.zprofile; do
+    [[ -e $f ]] || continue
+    [[ $(stat -L -c %a $f) == *[2367] ]] && fail "${f:t} is writable by other users" "chmod go-w $f"
+  done
+  if has git; then
+    if [[ -n $(git config --global --get user.name) && -n $(git config --global --get user.email) ]]; then pass "git name and email are set"
+    else warn "git name or email is not set" "git config --global user.name 'Your Name' && git config --global user.email you@example.com"; fi
+  fi
+  hf=${HISTFILE:-$HOME/.zsh_history}
+  if [[ -r $hf ]]; then
+    n=$(grep -aEc 'ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|(password|passwd|token|secret|api[_-]?key)=[^ ]+' $hf 2>/dev/null)
+    if (( ${n:-0} > 0 )); then warn "${n} line(s) in your shell history look like secrets (not shown here)" "delete them from ${hf/#$HOME/~} and rotate any real key"
+    else pass "no obvious secrets in shell history"; fi
+  fi
+  if has systemctl; then
+    out=$(systemctl --user --failed --no-legend --plain 2>/dev/null | awk '{print $1}')
+    if [[ -z $out ]]; then pass "no failed user services"
+    else warn "failed user services: ${(j:, :)${(f)out}}" "systemctl --user status UNIT"; fi
+  fi
+}
+
+case ${1:-all} in
+  system)   audit_system ;;
+  terminal) audit_terminal ;;
+  all)      audit_system; audit_terminal ;;
+  help|-h|--help) print "Usage: rig-audit [all|system|terminal]   (read-only; prints a fix for each problem)"; exit 0 ;;
+  *) print -u2 "Usage: rig-audit [all|system|terminal]"; exit 1 ;;
+esac
+
+print "\n${c_b}Summary:${c_z} ${c_g}${npass} pass${c_z}, ${c_y}${nwarn} warn${c_z}, ${c_r}${nfail} fail${c_z}   ${c_d}(nothing was changed)${c_z}"
+exit $(( nfail ? 2 : nwarn ? 1 : 0 ))
